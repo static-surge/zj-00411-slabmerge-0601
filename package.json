@@ -1,0 +1,16 @@
+{
+  "name": "slabmerge-scheduler",
+  "version": "1.0.0",
+  "description": "slabmerge scheduler service",
+  "main": "src/app.js",
+  "scripts": {
+    "start": "node src/app.js",
+    "seed": "node scripts/seed.js",
+    "demo": "node scripts/test-demo.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^9.4.3",
+    "cors": "^2.8.5",
+    "express": "^4.18.2"
+  }
+}
