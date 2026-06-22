@@ -90,8 +90,11 @@ app.listen(PORT, () => {
   - 订单列表:     curl http://localhost:${PORT}/api/orders
   - 禁配规则:     curl http://localhost:${PORT}/api/rules
   - 生成候选炉次: curl "http://localhost:${PORT}/api/heats/candidates?base_id=1"
+  - 跨基地试算:   curl -X POST http://localhost:${PORT}/api/heats/candidates/cross-base -H "Content-Type: application/json" -d '{"order_ids":[1,2,3,4,5]}'
   - 总览统计:     curl http://localhost:${PORT}/api/stats/overview
   - 被拒原因:     curl http://localhost:${PORT}/api/stats/reject-reasons
+  - 各基地成炉率: curl http://localhost:${PORT}/api/stats/merge-rate-by-base
+  - 各基地拒因:   curl http://localhost:${PORT}/api/stats/reject-reasons-by-base
 
   可用API:
   - GET  /api/orders              订单列表
@@ -102,6 +105,7 @@ app.listen(PORT, () => {
   - GET  /api/orders/:id/compatibility/:otherId  两订单兼容性检查
 
   - GET  /api/heats/candidates    生成候选炉次
+  - POST /api/heats/candidates/cross-base  跨基地试算（多基地对比）
   - POST /api/heats/candidates/confirm 确认候选炉次
   - GET  /api/heats               炉次列表
   - GET  /api/heats/:id           炉次详情
@@ -114,8 +118,10 @@ app.listen(PORT, () => {
 
   - GET  /api/stats/overview      总览统计
   - GET  /api/stats/merge-rate    成炉率统计
+  - GET  /api/stats/merge-rate-by-base  各基地成炉率对比
   - GET  /api/stats/surplus       余量统计
   - GET  /api/stats/reject-reasons 被拒原因分布
+  - GET  /api/stats/reject-reasons-by-base  各基地拒绝原因分布
   - GET  /api/stats/base-pressure 基地承接压力
   - GET  /api/stats/steel-grade-distribution 钢种分布
 
