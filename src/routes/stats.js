@@ -197,36 +197,11 @@ router.get("/surplus", (req, res) => {
 router.get("/reject-reasons", (req, res) => {
   const { base_id } = req.query;
 
-  let where = ["rejected = 1"];
-  let params = [];
-
-  if (base_id) {
-    where.push(`order_id IN (SELECT id FROM orders WHERE base_id = ?)`);
-    params.push(Number(base_id));
-  }
-
-  const whereSql = where.join(" AND ");
-
-  const reasons = db
-    .prepare(
-      `SELECT reject_reason, COUNT(*) as count, reject_detail
-     FROM merge_attempts
-     WHERE ${whereSql}
-     GROUP BY reject_reason
-     ORDER BY count DESC`,
-    )
-    .all(...params);
-
-  const heatRejects = db
-    .prepare(
-      `SELECT rejected_reason as reason, COUNT(*) as count
-     FROM heats
-     WHERE status = 'rejected'
-     ${base_id ? "AND base_id = ?" : ""}
-     GROUP BY rejected_reason
-     ORDER BY count DESC`,
-    )
-    .all(...(base_id ? [Number(base_id)] : []));
+  const categoryLabels = {
+    manual_reject: "人工否决",
+    system_incompatibility: "系统不兼容",
+    delivery_conflict: "交期冲突",
+  };
 
   const reasonLabels = {
     composition: "成分区间不兼容",
@@ -242,11 +217,46 @@ router.get("/reject-reasons", (req, res) => {
     unknown: "其他原因",
   };
 
-  const distribution = reasons.map((r) => ({
-    code: r.reject_reason,
-    label: reasonLabels[r.reject_reason] || r.reject_reason,
-    count: r.count,
-  }));
+  let where = ["rejected = 1"];
+  let params = [];
+
+  if (base_id) {
+    where.push(`order_id IN (SELECT id FROM orders WHERE base_id = ?)`);
+    params.push(Number(base_id));
+  }
+
+  const whereSql = where.join(" AND ");
+
+  const reasons = db
+    .prepare(
+      `SELECT reject_reason, reject_category, COUNT(*) as count, reject_detail
+     FROM merge_attempts
+     WHERE ${whereSql}
+     GROUP BY reject_reason, reject_category
+     ORDER BY count DESC`,
+    )
+    .all(...params);
+
+  const categoryStats = {};
+  Object.keys(categoryLabels).forEach((cat) => {
+    categoryStats[cat] = { label: categoryLabels[cat], count: 0, reasons: [] };
+  });
+
+  const distribution = reasons.map((r) => {
+    const cat = r.reject_category || "system_incompatibility";
+    const entry = {
+      code: r.reject_reason,
+      label: reasonLabels[r.reject_reason] || r.reject_reason,
+      category: cat,
+      category_label: categoryLabels[cat] || cat,
+      count: r.count,
+    };
+    if (categoryStats[cat]) {
+      categoryStats[cat].count += r.count;
+      categoryStats[cat].reasons.push(entry);
+    }
+    return entry;
+  });
 
   const totalRejects = distribution.reduce((s, d) => s + d.count, 0);
   distribution.forEach((d) => {
@@ -254,10 +264,57 @@ router.get("/reject-reasons", (req, res) => {
       totalRejects > 0 ? Math.round((d.count / totalRejects) * 1000) / 10 : 0;
   });
 
+  Object.keys(categoryStats).forEach((cat) => {
+    const cs = categoryStats[cat];
+    cs.percentage =
+      totalRejects > 0 ? Math.round((cs.count / totalRejects) * 1000) / 10 : 0;
+  });
+
+  let heatWhere = ["status = 'rejected'"];
+  let heatParams = [];
+  if (base_id) {
+    heatWhere.push("base_id = ?");
+    heatParams.push(Number(base_id));
+  }
+  const heatWhereSql = heatWhere.join(" AND ");
+
+  const heatRejects = db
+    .prepare(
+      `SELECT rejected_reason as reason, reject_category, COUNT(*) as count
+     FROM heats
+     WHERE ${heatWhereSql}
+     GROUP BY rejected_reason, reject_category
+     ORDER BY count DESC`,
+    )
+    .all(...heatParams);
+
+  heatRejects.forEach((hr) => {
+    hr.category_label =
+      categoryLabels[hr.reject_category] || hr.reject_category || "人工否决";
+  });
+
+  const combinationRejectionStats = db
+    .prepare(
+      `SELECT reject_category, COUNT(*) as count
+     FROM combination_rejections
+     GROUP BY reject_category
+     ORDER BY count DESC`,
+    )
+    .all();
+
+  combinationRejectionStats.forEach((cr) => {
+    cr.category_label =
+      categoryLabels[cr.reject_category] || cr.reject_category;
+  });
+
   res.json({
     total_attempts: totalRejects,
+    category_summary: categoryStats,
     distribution,
     heat_rejects: heatRejects,
+    combination_rejection_stats: combinationRejectionStats,
+    category_labels: categoryLabels,
+    reason_labels: reasonLabels,
   });
 });
 
@@ -427,6 +484,12 @@ router.get("/reject-reasons-by-base", (req, res) => {
     .prepare("SELECT * FROM bases WHERE status = 'active' ORDER BY id ASC")
     .all();
 
+  const categoryLabels = {
+    manual_reject: "人工否决",
+    system_incompatibility: "系统不兼容",
+    delivery_conflict: "交期冲突",
+  };
+
   const reasonLabels = {
     composition: "成分区间不兼容",
     steel_grade: "钢种互斥",
@@ -446,53 +509,71 @@ router.get("/reject-reasons-by-base", (req, res) => {
   const result = bases.map((base) => {
     const reasons = db
       .prepare(
-        `SELECT reject_reason, COUNT(*) as count
+        `SELECT reject_reason, reject_category, COUNT(*) as count
        FROM merge_attempts
        WHERE rejected = 1
          AND (order_id IN (SELECT id FROM orders WHERE base_id = ?)
               OR order_id IN (SELECT id FROM orders WHERE base_id IS NULL))
-       GROUP BY reject_reason
+       GROUP BY reject_reason, reject_category
        ORDER BY count DESC`,
       )
       .all(base.id);
 
-    const reasonMap = {};
-    allReasonCodes.forEach((code) => {
-      reasonMap[code] = 0;
+    const categoryStats = {};
+    Object.keys(categoryLabels).forEach((cat) => {
+      categoryStats[cat] = {
+        label: categoryLabels[cat],
+        count: 0,
+        reasons: [],
+      };
     });
-    reasons.forEach((r) => {
-      reasonMap[r.reject_reason] = r.count;
+
+    const distribution = reasons.map((r) => {
+      const cat = r.reject_category || "system_incompatibility";
+      const entry = {
+        code: r.reject_reason,
+        label: reasonLabels[r.reject_reason] || r.reject_reason,
+        category: cat,
+        category_label: categoryLabels[cat] || cat,
+        count: r.count,
+      };
+      if (categoryStats[cat]) {
+        categoryStats[cat].count += r.count;
+        categoryStats[cat].reasons.push(entry);
+      }
+      return entry;
     });
 
     const totalRejects = reasons.reduce((s, r) => s + r.count, 0);
 
-    const distribution = allReasonCodes
-      .map((code) => ({
-        code,
-        label: reasonLabels[code],
-        count: reasonMap[code] || 0,
-        percentage:
-          totalRejects > 0
-            ? Math.round((reasonMap[code] / totalRejects) * 1000) / 10
-            : 0,
-      }))
-      .filter((d) => d.count > 0 || allReasonCodes.includes(d.code))
-      .sort((a, b) => b.count - a.count);
+    Object.keys(categoryStats).forEach((cat) => {
+      const cs = categoryStats[cat];
+      cs.percentage =
+        totalRejects > 0
+          ? Math.round((cs.count / totalRejects) * 1000) / 10
+          : 0;
+    });
 
     const heatRejects = db
       .prepare(
-        `SELECT rejected_reason as reason, COUNT(*) as count
+        `SELECT rejected_reason as reason, reject_category, COUNT(*) as count
        FROM heats
        WHERE status = 'rejected' AND base_id = ?
-       GROUP BY rejected_reason
+       GROUP BY rejected_reason, reject_category
        ORDER BY count DESC`,
       )
       .all(base.id);
+
+    heatRejects.forEach((hr) => {
+      hr.category_label =
+        categoryLabels[hr.reject_category] || hr.reject_category || "人工否决";
+    });
 
     return {
       base_id: base.id,
       base_name: base.name,
       total_merge_rejects: totalRejects,
+      category_summary: categoryStats,
       reason_distribution: distribution,
       heat_rejects: heatRejects,
     };
@@ -500,6 +581,7 @@ router.get("/reject-reasons-by-base", (req, res) => {
 
   res.json({
     total_bases: result.length,
+    category_labels: categoryLabels,
     reason_labels: reasonLabels,
     bases: result,
   });

@@ -18,6 +18,77 @@ const ELEMENTS = [
   "Cu",
 ];
 
+const REJECT_CATEGORIES = {
+  MANUAL_REJECT: "manual_reject",
+  SYSTEM_INCOMPATIBILITY: "system_incompatibility",
+  DELIVERY_CONFLICT: "delivery_conflict",
+};
+
+function classifyRejectReason(reasonType) {
+  if (reasonType === "delivery_window")
+    return REJECT_CATEGORIES.DELIVERY_CONFLICT;
+  if (
+    [
+      "composition",
+      "steel_grade",
+      "rolling_route",
+      "heat_treatment",
+      "base",
+    ].includes(reasonType)
+  ) {
+    return REJECT_CATEGORIES.SYSTEM_INCOMPATIBILITY;
+  }
+  return REJECT_CATEGORIES.SYSTEM_INCOMPATIBILITY;
+}
+
+function recordCombinationRejection(
+  heatId,
+  orderIds,
+  category,
+  reason,
+  operator,
+) {
+  const sortedIds = [...orderIds].sort((a, b) => a - b);
+  db.prepare(
+    `INSERT INTO combination_rejections (heat_id, order_ids, reject_category, reject_reason, rejected_by)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(
+    heatId,
+    sortedIds.join(","),
+    category,
+    reason || "",
+    operator || "system",
+  );
+}
+
+function isCombinationRejected(orderIds, baseId) {
+  const sortedIds = [...orderIds].sort((a, b) => a - b);
+  const key = sortedIds.join(",");
+
+  const exact = db
+    .prepare(
+      "SELECT id FROM combination_rejections WHERE order_ids = ? LIMIT 1",
+    )
+    .get(key);
+  if (exact) return true;
+
+  const subsets = db
+    .prepare("SELECT order_ids FROM combination_rejections")
+    .all();
+
+  for (const row of subsets) {
+    const rejectedIds = row.order_ids.split(",").map(Number);
+    if (
+      rejectedIds.length >= 2 &&
+      rejectedIds.every((id) => sortedIds.includes(id))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function getOrderCompositions(orderIds) {
   const placeholders = orderIds.map(() => "?").join(",");
   const rows = db
@@ -279,19 +350,26 @@ function generateCandidates(baseId) {
       if (testWeight > base.max_tap_ton) return;
       if (testWeight < base.min_tap_ton && testBatch.length > 3) return;
 
+      const testIds = testBatch.map((o) => o.id);
+      if (isCombinationRejected(testIds, baseId)) return;
+
       const checks = runCompatibilityChecks(testBatch, base);
 
       if (checks.overall.compatible && testWeight <= base.max_tap_ton) {
         currentBatch.push(candidate);
         currentWeight = testWeight;
       } else if (!checks.overall.compatible) {
+        const category = classifyRejectReason(
+          checks.overall.reasons[0]?.type || "unknown",
+        );
         db.prepare(
-          `INSERT INTO merge_attempts (order_id, heat_id, attempt_type, rejected, reject_reason, reject_detail)
-           VALUES (?, NULL, 'candidate_build', 1, ?, ?)`,
+          `INSERT INTO merge_attempts (order_id, heat_id, attempt_type, rejected, reject_reason, reject_detail, reject_category)
+           VALUES (?, NULL, 'candidate_build', 1, ?, ?, ?)`,
         ).run(
           candidate.id,
           checks.overall.reasons[0]?.type || "unknown",
           JSON.stringify(checks.overall.reasons[0] || {}),
+          category,
         );
       }
     });
@@ -526,6 +604,9 @@ function generateCandidatesForOrders(base, orders) {
       if (testWeight > base.max_tap_ton) return;
       if (testWeight < base.min_tap_ton && testBatch.length > 3) return;
 
+      const testIds = testBatch.map((o) => o.id);
+      if (isCombinationRejected(testIds, base.id)) return;
+
       const checks = runCompatibilityChecks(testBatch, base);
 
       if (checks.overall.compatible && testWeight <= base.max_tap_ton) {
@@ -753,6 +834,7 @@ function crossBaseTrial(orderIds, baseIds) {
 }
 
 module.exports = {
+  REJECT_CATEGORIES,
   getOrderCompositions,
   checkCompositionCompatibility,
   checkSteelGradeIncompatibility,
@@ -767,4 +849,7 @@ module.exports = {
   analyzeUnmatched,
   crossBaseTrial,
   generateCandidatesForOrders,
+  recordCombinationRejection,
+  isCombinationRejected,
+  classifyRejectReason,
 };

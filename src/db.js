@@ -86,6 +86,7 @@ function initializeSchema() {
       locked_at TEXT,
       rejected_by TEXT,
       rejected_reason TEXT,
+      reject_category TEXT,
       rejected_at TEXT,
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now')),
@@ -129,9 +130,58 @@ function initializeSchema() {
   return true;
 }
 
+function runMigrations() {
+  const tableNames = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .all()
+    .map((r) => r.name);
+
+  if (!tableNames.includes("combination_rejections")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS combination_rejections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        heat_id INTEGER,
+        order_ids TEXT NOT NULL,
+        reject_category TEXT NOT NULL,
+        reject_reason TEXT,
+        rejected_by TEXT,
+        rejected_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY (heat_id) REFERENCES heats(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_combination_rejections_order_ids ON combination_rejections(order_ids);
+      CREATE INDEX IF NOT EXISTS idx_combination_rejections_category ON combination_rejections(reject_category);
+    `);
+    console.log("[数据库] 已创建 combination_rejections 表");
+  }
+
+  const mergeAttemptsCols = db
+    .prepare("PRAGMA table_info(merge_attempts)")
+    .all()
+    .map((c) => c.name);
+
+  if (!mergeAttemptsCols.includes("reject_category")) {
+    db.exec("ALTER TABLE merge_attempts ADD COLUMN reject_category TEXT");
+    console.log("[数据库] 已为 merge_attempts 添加 reject_category 字段");
+  }
+
+  const heatsCols = db
+    .prepare("PRAGMA table_info(heats)")
+    .all()
+    .map((c) => c.name);
+
+  if (!heatsCols.includes("reject_category")) {
+    db.exec("ALTER TABLE heats ADD COLUMN reject_category TEXT");
+    console.log("[数据库] 已为 heats 添加 reject_category 字段");
+  }
+}
+
 const wasCreated = initializeSchema();
 if (wasCreated) {
   console.log("[数据库] 已创建所有表结构");
+} else {
+  runMigrations();
 }
 
 module.exports = db;

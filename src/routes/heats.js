@@ -6,6 +6,8 @@ const {
   createHeatFromCandidate,
   runCompatibilityChecks,
   crossBaseTrial,
+  recordCombinationRejection,
+  REJECT_CATEGORIES,
 } = require("../services/mergeService");
 
 router.get("/candidates", (req, res) => {
@@ -177,6 +179,33 @@ router.get("/:id", (req, res) => {
   heat.utilization =
     ((heat.target_weight / heat.capacity_ton) * 100).toFixed(1) + "%";
 
+  const categoryLabels = {
+    manual_reject: "人工否决",
+    system_incompatibility: "系统不兼容",
+    delivery_conflict: "交期冲突",
+  };
+
+  if (heat.status === "rejected") {
+    heat.reject_category = heat.reject_category || "manual_reject";
+    heat.reject_category_label =
+      categoryLabels[heat.reject_category] || heat.reject_category;
+  }
+
+  heat.combination_rejections = db
+    .prepare(
+      `SELECT order_ids, reject_category, reject_reason, rejected_by, rejected_at
+     FROM combination_rejections
+     WHERE heat_id = ?
+     ORDER BY rejected_at DESC`,
+    )
+    .all(req.params.id);
+
+  heat.combination_rejections.forEach((r) => {
+    r.order_ids = r.order_ids.split(",").map(Number);
+    r.reject_category_label =
+      categoryLabels[r.reject_category] || r.reject_category;
+  });
+
   res.json(heat);
 });
 
@@ -219,9 +248,14 @@ router.post("/:id/unlock", (req, res) => {
 });
 
 router.post("/:id/reject", (req, res) => {
-  const { reason, operator = "engineer" } = req.body;
+  const { reason, category, operator = "engineer" } = req.body;
 
   if (!reason) return res.status(400).json({ error: "请提供否决原因" });
+
+  const validCategories = Object.values(REJECT_CATEGORIES);
+  const rejectCategory = validCategories.includes(category)
+    ? category
+    : REJECT_CATEGORIES.MANUAL_REJECT;
 
   const heat = db
     .prepare("SELECT * FROM heats WHERE id = ?")
@@ -232,21 +266,39 @@ router.post("/:id/reject", (req, res) => {
     return res.status(400).json({ error: "生产中的炉次不能否决" });
   }
 
+  const heatOrders = db
+    .prepare("SELECT order_id FROM heat_orders WHERE heat_id = ?")
+    .all(req.params.id);
+  const orderIds = heatOrders.map((ho) => ho.order_id);
+
   const tx = db.transaction(() => {
     db.prepare(
       `UPDATE heats SET status = 'rejected', rejected_by = ?, rejected_reason = ?, 
-        rejected_at = datetime('now')
+        reject_category = ?, rejected_at = datetime('now')
        WHERE id = ?`,
-    ).run(operator, reason, req.params.id);
+    ).run(operator, reason, rejectCategory, req.params.id);
 
     db.prepare(
       `UPDATE orders SET status = 'pending', updated_at = datetime('now')
        WHERE id IN (SELECT order_id FROM heat_orders WHERE heat_id = ?)`,
     ).run(req.params.id);
+
+    if (orderIds.length >= 2) {
+      recordCombinationRejection(
+        req.params.id,
+        orderIds,
+        rejectCategory,
+        reason,
+        operator,
+      );
+    }
   });
 
   tx();
-  res.json({ message: "炉次已否决，订单返回待排产" });
+  res.json({
+    message: "炉次已否决，订单返回待排产",
+    reject_category: rejectCategory,
+  });
 });
 
 router.post("/:id/production", (req, res) => {
